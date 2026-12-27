@@ -1,20 +1,13 @@
-<h1 align="center">arm64-ios-inline-hook-notes</h1>
+# arm64-ios-inline-hook-notes
 
-<p align="center">writing inline hooks on arm64 iOS by hand — and the four things that crash you if you get them wrong</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/arch-arm64%20%2B%20arm64e-000000?style=for-the-badge" alt="arch">
-  <img src="https://img.shields.io/badge/platform-iOS-000000?style=for-the-badge" alt="platform">
-  <img src="https://img.shields.io/badge/topic-W%5EX%20%C2%B7%20reloc%20%C2%B7%20icache%20%C2%B7%20PAC-C7192E?style=for-the-badge" alt="topic">
-  <img src="https://img.shields.io/badge/level-manual%2C%20no%20framework-1f6feb?style=for-the-badge" alt="level">
-</p>
+writing inline hooks on arm64 iOS by hand - and the four things that crash you if you get them wrong
 
 ---
 
 Once you've found a function (`ProcessEvent`, a fire routine, whatever) you still
 have to actually redirect it, and on Apple silicon that means dealing with **W^X**,
 **instruction relocation**, the **icache**, and **pointer authentication**. Every one
-of those bites — here's the whole thing in one place.
+of those bites - here's the whole thing in one place.
 
 > This is the manual version. Frameworks exist and are great, but you should know
 > what they're doing, because when a hook crashes on device you need to understand
@@ -25,10 +18,10 @@ of those bites — here's the whole thing in one place.
 ## contents
 
 - [the idea](#the-idea)
-- [trap 1 — W^X](#trap-1--wx-you-cant-just-memcpy-over-code)
-- [trap 2 — relocating the stolen instructions](#trap-2--relocating-the-stolen-instructions)
-- [trap 3 — the instruction cache](#trap-3--the-instruction-cache)
-- [trap 4 — pointer authentication (arm64e)](#trap-4--pointer-authentication-arm64e)
+- [trap 1 - W^X](#trap-1---wx-you-cant-just-memcpy-over-code)
+- [trap 2 - relocating the stolen instructions](#trap-2---relocating-the-stolen-instructions)
+- [trap 3 - the instruction cache](#trap-3---the-instruction-cache)
+- [trap 4 - pointer authentication (arm64e)](#trap-4---pointer-authentication-arm64e)
 - [the safer alternative: vtable swap](#the-safer-alternative-when-you-can-use-it-vtable-swap)
 - [putting it together](#putting-it-together)
 - [how to tell which trap bit you](#how-to-tell-which-trap-bit-you)
@@ -70,7 +63,7 @@ flowchart LR
 
 ---
 
-## trap 1 — W^X, you can't just memcpy over code
+## trap 1 - W^X, you can't just memcpy over code
 
 iOS pages are **write XOR execute**. A code page is `r-x`; you cannot write to it as
 is. You flip it, write, flip it back:
@@ -85,7 +78,7 @@ vm_protect(mach_task_self(), page, size, false, VM_PROT_READ | VM_PROT_EXECUTE);
 ```
 
 > [!IMPORTANT]
-> `VM_PROT_COPY` in the first call is the bit people miss — it forces a private
+> `VM_PROT_COPY` in the first call is the bit people miss - it forces a private
 > writable copy of a shared/clean page. Without it the `vm_protect` can fail on a
 > mapped code page and your write silently doesn't take, or faults.
 
@@ -94,7 +87,7 @@ into it faults.
 
 ---
 
-## trap 2 — relocating the stolen instructions
+## trap 2 - relocating the stolen instructions
 
 You can't just memcpy the stolen bytes into the trampoline and run them, because
 arm64 has **PC-relative instructions**. If one of the instructions you stole computes
@@ -132,7 +125,7 @@ static bool prologue_is_copyable(uintptr_t a) {
 
 ---
 
-## trap 3 — the instruction cache
+## trap 3 - the instruction cache
 
 You wrote new bytes into a code page. The CPU may still have the old bytes in its
 **instruction cache**, so it executes stale code and you get a crash that makes no
@@ -149,19 +142,19 @@ anyone runs them.
 
 > [!WARNING]
 > Skipping this is the single most confusing bug in the whole process because it's
-> **nondeterministic** — the crash comes and goes.
+> **nondeterministic** - the crash comes and goes.
 
 ---
 
-## trap 4 — pointer authentication (arm64e)
+## trap 4 - pointer authentication (arm64e)
 
 Check the Mach-O `cpusubtype` (offset 8). Value `0` is plain arm64; value `2` is
 arm64e with **PAC** on. On arm64e:
 
 - pointers you read out of vtables and some function pointers are **signed**. A raw
-  `BR` to a signed pointer faults — strip/auth it before you use it.
+  `BR` to a signed pointer faults - strip/auth it before you use it.
 - your own hook function pointer is a plain address as a raw immediate in the
-  `.quad`, that's fine — but if you're pulling the original out of a signed vtable
+  `.quad`, that's fine - but if you're pulling the original out of a signed vtable
   slot to build your trampoline jump, strip it first.
 
 > [!NOTE]
@@ -174,7 +167,7 @@ arm64e with **PAC** on. On arm64e:
 
 If what you're hooking is a **virtual** (and in UE-style code a lot is), skip inline
 hooking entirely. Overwrite the vtable slot with your function pointer, keep the
-original to forward. One pointer write — no stolen instructions, no relocation, no
+original to forward. One pointer write - no stolen instructions, no relocation, no
 prologue check.
 
 ```mermaid
@@ -227,7 +220,7 @@ flowchart TD
     crash{"symptom?"}
     crash -->|"crashes immediately, bad PC<br/>a bit past your function"| t2["trap 2<br/>copied a PC-relative instr"]
     crash -->|"crashes sometimes / only first time /<br/>clears on relaunch"| t3["trap 3<br/>icache not flushed"]
-    crash -->|"write 'doesn't happen'<br/>(runs original, no jump)"| t1["trap 1<br/>protect failed — missing VM_PROT_COPY"]
+    crash -->|"write 'doesn't happen'<br/>(runs original, no jump)"| t1["trap 1<br/>protect failed - missing VM_PROT_COPY"]
     crash -->|"faults the instant you jump to<br/>the original, on arm64e"| t4["trap 4<br/>signed/unsigned pointer mismatch"]
 
     style t1 fill:#1f6feb,color:#fff
@@ -238,20 +231,13 @@ flowchart TD
 
 | symptom | trap | fix |
 |---------|------|-----|
-| crashes immediately, bad PC that looks like a real code address a bit past your function | **2** | you copied a PC-relative instruction — refuse or relocate it |
-| crashes sometimes / only the first time / clears on relaunch | **3** | icache — flush both sites after writing |
+| crashes immediately, bad PC that looks like a real code address a bit past your function | **2** | you copied a PC-relative instruction - refuse or relocate it |
+| crashes sometimes / only the first time / clears on relaunch | **3** | icache - flush both sites after writing |
 | your write "doesn't happen" (function runs original, no jump) | **1** | `vm_protect` failed, usually the missing `VM_PROT_COPY` |
-| fault the instant you jump to the original, on arm64e | **4** | unsigned/signed pointer mismatch — strip/auth the PAC pointer |
+| fault the instant you jump to the original, on arm64e | **4** | unsigned/signed pointer mismatch - strip/auth the PAC pointer |
 
 Match the symptom to the trap and you'll fix it in minutes instead of hours.
 
 ---
 
-<p align="center">
-  <sub><b>part 3 of 7</b> in the <a href="https://github.com/shiedless/ios-ue4-re">ios-ue4-re</a> series</sub><br>
-  <sub>← <a href="https://github.com/shiedless/xor-string-deobf-notes">xor-string-deobf-notes</a> · <a href="https://github.com/shiedless/ios-ue4-re">index</a> · <a href="https://github.com/shiedless/ue4-ios-gworld-gnames-notes">ue4-ios-gworld-gnames-notes</a> →</sub>
-</p>
-
----
-
-<p align="center">— shiedless</p>
+prev: [xor-string-deobf-notes](https://github.com/shiedless/xor-string-deobf-notes), all notes: [ios-ue4-re](https://github.com/shiedless/ios-ue4-re), next: [ue4-ios-gworld-gnames-notes](https://github.com/shiedless/ue4-ios-gworld-gnames-notes)
